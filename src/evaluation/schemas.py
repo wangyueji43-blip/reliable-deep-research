@@ -268,6 +268,10 @@ class EvaluationRecord(BaseModel):
     """Complete result for one case and one run."""
 
     case: EvaluationCase
+    agent_variant: str = Field(
+        default="reliable",
+        min_length=1,
+    )
     run_number: int = Field(
         ge=1,
     )

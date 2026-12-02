@@ -28,7 +28,7 @@ def test_dataset_matches_evaluation_schema():
         if line.strip()
     ]
 
-    assert len(cases) == 10
+    assert len(cases) == 15
     assert len(
         {
             case.id

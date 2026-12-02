@@ -1,0 +1,15 @@
+fastapi>=0.115,<1.0
+httpx>=0.27,<1.0
+langchain-core>=1.0,<2.0
+langchain-mcp-adapters>=0.2,<1.0
+langchain-openai>=1.0,<2.0
+langgraph>=1.0,<2.0
+langgraph-checkpoint-postgres>=3.0,<4.0
+mcp>=1.20,<2.0
+psycopg[binary,pool]>=3.2,<4.0
+pydantic>=2.10,<3.0
+python-dotenv>=1.0,<2.0
+uvicorn[standard]>=0.35,<1.0
+
+# Development and regression tests
+pytest>=8.0,<10.0

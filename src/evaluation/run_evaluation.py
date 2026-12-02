@@ -40,8 +40,9 @@ from evaluation.schemas import (
 from evaluation.tracing import (
     EvaluationTraceCollector,
 )
-from reliable_research.graph import (
-    research_graph,
+from evaluation.variants import (
+    VARIANTS,
+    get_evaluation_variant,
 )
 from reliable_research.state import (
     ResearchOutputState,
@@ -107,8 +108,9 @@ def load_cases(
 
 def load_reusable_records(
     paths: list[Path],
+    variant_name: str,
 ) -> dict[str, EvaluationRecord]:
-    """Load previous valid records keyed by case ID."""
+    """Load previous hard-gate-passing records by case ID."""
 
     records: dict[str, EvaluationRecord] = {}
 
@@ -122,6 +124,12 @@ def load_reusable_records(
             record = EvaluationRecord.model_validate(
                 json.loads(line)
             )
+            if record.agent_variant != variant_name:
+                continue
+            if not evaluate_hard_gates(
+                record.objective
+            ).passed:
+                continue
             records[record.case.id] = record
 
     return records
@@ -150,6 +158,7 @@ async def run_case(
     case: EvaluationCase,
     run_number: int,
     run_timeout_seconds: float,
+    variant_name: str,
 ) -> EvaluationRecord:
     """Execute one case and return one complete record."""
 
@@ -159,26 +168,33 @@ async def run_case(
     final_state: ResearchOutputState | None = None
     execution_errors: list[EvaluationError] = []
 
+    variant = get_evaluation_variant(
+        variant_name
+    )
+
+    configurable = {
+        "tool_timeout_seconds": 45.0,
+        "model_timeout_seconds": 120.0,
+        "retry_base_delay_seconds": 0.5,
+        "retry_max_delay_seconds": 8.0,
+        "allow_partial_results": True,
+        "total_run_time_budget_seconds": (
+            run_timeout_seconds
+        ),
+    }
+    configurable.update(
+        variant.config_overrides
+    )
+
     config = {
         "callbacks": [collector],
-        "configurable": {
-            "tool_timeout_seconds": 45.0,
-            "model_timeout_seconds": 120.0,
-            "max_tool_retries": 2,
-            "max_model_retries": 1,
-            "retry_base_delay_seconds": 0.5,
-            "retry_max_delay_seconds": 8.0,
-            "allow_partial_results": True,
-            "total_run_time_budget_seconds": (
-                run_timeout_seconds
-            ),
-        },
+        "configurable": configurable,
     }
 
     async def stream_graph() -> None:
         nonlocal final_state
 
-        async for event in research_graph.astream(
+        async for event in variant.graph.astream(
             {
                 "messages": [
                     HumanMessage(
@@ -300,6 +316,7 @@ async def run_case(
 
     return EvaluationRecord(
         case=case,
+        agent_variant=variant.name,
         run_number=run_number,
         agent_model=(
             os.getenv("LLM_MODEL")
@@ -334,6 +351,7 @@ def print_report_card(
 
     print("\n==============================")
     print(f"Case: {record.case.id}")
+    print(f"Variant: {record.agent_variant}")
     print("==============================")
     print(
         "Hard gates:",
@@ -421,7 +439,8 @@ async def async_main(
     )
 
     reusable_records = load_reusable_records(
-        args.reuse_results
+        args.reuse_results,
+        variant_name=args.variant,
     )
 
     with args.output.open(
@@ -445,6 +464,7 @@ async def async_main(
                     run_timeout_seconds=(
                         args.run_timeout_seconds
                     ),
+                    variant_name=args.variant,
                 )
             else:
                 print(
@@ -475,11 +495,21 @@ async def async_main(
     )
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(
+    default_variant: str = "reliable",
+) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Run reliable research evaluation cases."
         )
+    )
+    parser.add_argument(
+        "--variant",
+        choices=sorted(VARIANTS),
+        default=default_variant,
+        help=(
+            "Graph architecture and runtime policy to evaluate."
+        ),
     )
     parser.add_argument(
         "--dataset",
@@ -489,11 +519,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=(
-            Path(__file__).parent
-            / "results"
-            / "evaluation_results.jsonl"
-        ),
+        default=None,
     )
     parser.add_argument(
         "--case-id",
@@ -537,18 +563,32 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         help=(
-            "Reuse matching case records from a previous "
-            "JSONL file instead of invoking the agent again."
+            "Reuse matching hard-gate-passing records from "
+            "a previous JSONL file instead of invoking the "
+            "agent again. Failed or incomplete cases are rerun."
         ),
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+
+    if args.output is None:
+        args.output = (
+            Path(__file__).parent
+            / "results"
+            / f"{args.variant}_evaluation.jsonl"
+        )
+
+    return args
 
 
-def main() -> None:
+def main(
+    default_variant: str = "reliable",
+) -> None:
     asyncio.run(
         async_main(
-            parse_args()
+            parse_args(
+                default_variant=default_variant,
+            )
         )
     )
 

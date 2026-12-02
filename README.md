@@ -80,58 +80,98 @@
 - 未来如加入有副作用的工具，必须增加人工审批或策略授权。
 - 未来如加入代码执行，必须使用隔离 Sandbox。
 
-## 计划中的架构演进
-
-### 阶段 1：最小线性工作流
+## 系统架构
 
 ```text
-START -> create_brief -> search -> write_report -> END
+FastAPI Task API
+       |
+       v
+Main Graph: create brief -> research supervisor -> write report
+                         |
+                         v
+Supervisor Subgraph: plan -> dispatch researchers -> aggregate
+                                      |
+                                      v
+Researcher Subgraph: model -> tools -> model -> compress
 ```
 
-使用 Fake Search，不调用真实付费 API。目标是理解 State、Node、Edge 和最小测试。
+- Main Graph 负责研究简报和最终报告。
+- Supervisor 负责动态拆分、预算控制、研究者调度和结果汇总。
+- Researcher 通过 Tool Calling 使用 Tavily、本地工具或 MCP 工具。
+- PostgreSQL 同时保存业务任务记录和 LangGraph Checkpoint。
+- FastAPI 提供幂等创建、状态查询、失败重试和中断恢复接口。
 
-### 阶段 2：Researcher Tool Loop
+## 已实现能力
 
-```text
-researcher -> tool_executor -> researcher
-                         \-> compress -> END
+- [x] Main / Supervisor / Researcher 三层 LangGraph 工作流。
+- [x] Tool Calling、ToolMessage 回填、循环和终止控制。
+- [x] Tavily 搜索、本地工具及 MCP 工具动态发现和白名单。
+- [x] 结构化错误、超时、指数退避、失败隔离和报告降级。
+- [x] Evidence 去重、来源排序和上下文预算控制。
+- [x] PostgreSQL Checkpointer、`thread_id` 恢复和 Human-in-the-loop。
+- [x] FastAPI 异步任务接口、Idempotency-Key 和原子任务抢占。
+- [x] 固定评测集、调用轨迹、Token/延迟统计和故障注入测试。
+
+## 本地运行
+
+项目采用 `src` 布局，下面的命令从仓库根目录执行。
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
-亲手实现 Tool Schema、Tool Call、参数执行和 ToolMessage 回填。
+在 `.env` 中填写模型、Tavily 和 PostgreSQL 配置，然后启动 API：
 
-### 阶段 3：结构化错误处理
+```bash
+PYTHONPATH=src uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
 
-增加统一错误类型、可重试判断、超时、退避和降级结果。
+接口文档：`http://127.0.0.1:8000/docs`
 
-### 阶段 4：Supervisor 与并行 Researcher
+主要接口：
 
-增加动态任务拆分、任务级失败隔离、部分成功状态和结果聚合。
+| Method | Path | 作用 |
+|---|---|---|
+| `POST` | `/research-tasks` | 使用 `Idempotency-Key` 创建研究任务 |
+| `GET` | `/research-tasks/{task_id}` | 查询状态、报告、来源和错误 |
+| `POST` | `/research-tasks/{task_id}/retry` | 从未完成 Checkpoint 重试失败任务 |
+| `POST` | `/research-tasks/{task_id}/resume` | 恢复等待人工输入的任务 |
+| `GET` | `/health` | 服务健康检查 |
 
-### 阶段 5：真实搜索与 MCP
+创建任务示例：
 
-在 Fake Search 测试稳定后，再接入真实 Search Provider 和 MCP Server。
+```bash
+curl -X POST http://127.0.0.1:8000/research-tasks \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-task-001' \
+  -d '{"question":"解释 LangGraph Checkpointer 的作用"}'
+```
 
-### 阶段 6：持久化与人工介入
+## 测试与评估
 
-增加 Checkpointer、Thread 恢复、任务恢复和高风险工具审批。
+不调用真实模型的单元测试：
 
-### 阶段 7：引用验证与 Evaluation
+```bash
+cd src
+python -m pytest -q
+```
 
-增加 URL 验证、引用覆盖率、Claim-Source 支持度和成本/延迟评测。
+固定评测集、架构变体和故障注入脚本位于 `src/evaluation/`。真实评估会调用配置的模型和搜索服务，可能产生 API 费用。
 
-## 开发方式
+```bash
+cd src
+python -m evaluation.run_fault_injection
+python -m evaluation.run_reliable_agent --max-cases 5
+```
 
-- 每个阶段只增加一个主要概念。
-- 先使用 Fake Model/Fake Tool 编写确定性测试，再连接真实服务。
-- 每个 Node 单独测试输入、输出和失败分支。
-- 每次架构调整都使用同一批评测任务比较质量、成本和延迟。
+## 开发原则
+
+- 先使用 Fake Model/Fake Tool 验证确定性逻辑，再连接真实服务。
+- 追踪、指标和日志属于旁路能力，不得影响核心业务执行。
+- 自动重试只用于可恢复错误，认证和配置错误快速失败。
+- 高风险副作用操作必须在执行前进入审批节点。
+- 网页和 MCP 返回内容均视为不可信数据。
 - 不为了展示复杂度而增加不必要的 Agent、Tool 或 Middleware。
-
-## 当前进度
-
-- [x] 明确业务目标、边界和成功指标。
-- [x] 设计第一版 State 与结构化业务对象。
-- [ ] 定义运行配置。
-- [ ] 实现 Fake Search。
-- [ ] 构建最小线性 Graph。
-- [ ] 添加单元测试。

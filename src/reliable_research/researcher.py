@@ -21,7 +21,9 @@ from reliable_research.error_handling import (
 
 from reliable_research.context_management import (
     build_balanced_text_context,
+    format_evidence_context,
     select_task_and_latest_exchange,
+    source_to_evidence,
 )
 from reliable_research.config import (
     ResearchConfig,
@@ -444,17 +446,26 @@ async def researcher_model_node(
         )
     )
 
-    evidence_context = (
-        build_balanced_text_context(
-            items=state.get(
-                "raw_notes",
-                [],
-            ),
-            max_chars=(
-                settings.max_researcher_decision_chars
-            ),
-        )
+    evidence_context, _ = format_evidence_context(
+        evidence=state.get("evidence", []),
+        sources=state.get("sources", []),
+        max_chars=(
+            settings.max_researcher_decision_chars
+        ),
     )
+
+    if not evidence_context:
+        evidence_context = (
+            build_balanced_text_context(
+                items=state.get(
+                    "raw_notes",
+                    [],
+                ),
+                max_chars=(
+                    settings.max_researcher_decision_chars
+                ),
+            )
+        )
 
     if evidence_context:
         model_messages.append(
@@ -600,6 +611,8 @@ async def researcher_tool_node(
     collected_sources: list[
         Source
     ] = []
+
+    collected_evidence = []
 
     raw_notes: list[str] = []
 
@@ -756,6 +769,36 @@ async def researcher_tool_node(
                         source
                     )
 
+                    query_value = str(
+                        tool_args.get(
+                            "query",
+                            tool_args.get(
+                                "source_id",
+                                state.get(
+                                    "research_task",
+                                    "research source",
+                                ),
+                            ),
+                        )
+                    ).strip()
+
+                    collected_evidence.append(
+                        source_to_evidence(
+                            source=source,
+                            research_task=state.get(
+                                "research_task",
+                                "research task",
+                            ),
+                            query=(
+                                query_value
+                                or "research source"
+                            ),
+                            max_excerpt_chars=(
+                                MAX_SOURCE_SNIPPET_LENGTH
+                            ),
+                        )
+                    )
+
                     raw_notes.append(
                         (
                             f"Title: "
@@ -827,6 +870,11 @@ async def researcher_tool_node(
     if collected_sources:
         update["sources"] = (
             collected_sources
+        )
+
+    if collected_evidence:
+        update["evidence"] = (
+            collected_evidence
         )
 
     if raw_notes:
@@ -986,19 +1034,28 @@ async def compress_research_node(
             "run_status": RunStatus.PARTIAL,
         }
 
-    notes_text = build_balanced_text_context(
-        items=raw_notes,
+    notes_text, _ = format_evidence_context(
+        evidence=state.get("evidence", []),
+        sources=sources,
         max_chars=(
             settings.max_compression_input_chars
         ),
     )
 
+    if not notes_text:
+        notes_text = build_balanced_text_context(
+            items=raw_notes,
+            max_chars=(
+                settings.max_compression_input_chars
+            ),
+        )
+
     system_prompt = (
         "You are a research compression assistant. "
         "Summarize the collected evidence for the "
         "assigned research task. Preserve important "
-        "facts, disagreements, source titles, and "
-        "URLs. Do not introduce information that is "
+        "facts, disagreements, and source numbers. "
+        "Do not introduce information that is "
         "not present in the notes. Keep the result "
         "concise and useful for a supervisor that "
         "will later write a final report."

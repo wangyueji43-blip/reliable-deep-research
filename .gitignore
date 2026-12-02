@@ -20,3 +20,11 @@ env/
 
 # Logs
 *.log
+
+# Generated Python build artifacts
+*.egg-info/
+build/
+dist/
+
+# Local evaluation runs. Curated artifacts can be force-added explicitly.
+src/evaluation/results/

@@ -309,6 +309,7 @@ async def supervisor_tool_node(
     tool_messages = []
     research_results = []
     collected_sources = []
+    collected_evidence = []
     collected_raw_notes = []
     supervisor_errors = []
     #model_node返回的是一组tool_call,而不是一个，
@@ -470,6 +471,13 @@ async def supervisor_tool_node(
         collected_raw_notes.extend(
             output.get(
                 "raw_notes",
+                [],
+            )
+        )
+
+        collected_evidence.extend(
+            output.get(
+                "evidence",
                 [],
             )
         )
@@ -691,6 +699,11 @@ async def supervisor_tool_node(
     if collected_sources:
         update["sources"] = (
             collected_sources
+        )
+
+    if collected_evidence:
+        update["evidence"] = (
+            collected_evidence
         )
 
     if collected_raw_notes:

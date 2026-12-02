@@ -16,6 +16,8 @@ from reliable_research.error_handling import (
 
 from reliable_research.context_management import (
     build_balanced_text_context,
+    format_evidence_context,
+    source_to_evidence,
 )
 from reliable_research.config import (
     ResearchConfig,
@@ -196,6 +198,7 @@ async def create_brief_node(
 
 async def search_node(
     state: ResearchState,
+    config: RunnableConfig,
 ) -> dict[str, Any]:
     """Execute planned search queries in parallel."""
 
@@ -243,7 +246,8 @@ async def search_node(
         search_tool.ainvoke(
             {
                 "query": search_query.query,
-            }
+            },
+            config=config,
         )
         for search_query in search_queries
     ]
@@ -254,6 +258,7 @@ async def search_node(
     )
 
     collected_sources = []
+    source_queries: dict[str, Any] = {}
     search_errors = []
 
     for search_query, result in zip(
@@ -276,7 +281,12 @@ async def search_node(
             )
             continue
 
-        collected_sources.extend(result)
+        for source in result:
+            collected_sources.append(source)
+            source_queries.setdefault(
+                str(source.url),
+                search_query,
+            )
 
     unique_sources = []
     seen_urls = set()
@@ -289,6 +299,20 @@ async def search_node(
 
         seen_urls.add(normalized_url)
         unique_sources.append(source)
+
+    collected_evidence = [
+        source_to_evidence(
+            source=source,
+            research_task=(
+                source_queries[str(source.url)].rationale
+                or state.get("research_brief", "")
+            ),
+            query=(
+                source_queries[str(source.url)].query
+            ),
+        )
+        for source in unique_sources
+    ]
 
     if not unique_sources:
         return {
@@ -313,12 +337,34 @@ async def search_node(
     if search_errors:
         return {
             "sources": unique_sources,
+            "evidence": collected_evidence,
+            "research_results": [
+                "\n\n".join(
+                    (
+                        f"Title: {source.title}\n"
+                        f"URL: {source.url}\n"
+                        f"Evidence: {source.snippet}"
+                    )
+                    for source in unique_sources
+                )
+            ],
             "errors": search_errors,
             "run_status": RunStatus.PARTIAL,
         }
 
     return {
         "sources": unique_sources,
+        "evidence": collected_evidence,
+        "research_results": [
+            "\n\n".join(
+                (
+                    f"Title: {source.title}\n"
+                    f"URL: {source.url}\n"
+                    f"Evidence: {source.snippet}"
+                )
+                for source in unique_sources
+            )
+        ],
         "run_status": RunStatus.RUNNING,
     }
 
@@ -395,6 +441,10 @@ async def write_report_node(
         "sources",
         [],
     )
+    evidence = state.get(
+        "evidence",
+        [],
+    )
     existing_errors = state.get(
         "errors",
         [],
@@ -453,14 +503,28 @@ async def write_report_node(
         )
     ]
 
-    research_context = (
-        build_balanced_text_context(
-            items=formatted_research_results,
+    evidence_context, _ = (
+        format_evidence_context(
+            evidence=evidence,
+            sources=sources,
             max_chars=(
                 settings.max_final_report_context_chars
             ),
+            max_sources=settings.max_final_sources,
         )
     )
+
+    if evidence_context:
+        research_context = evidence_context
+    else:
+        research_context = (
+            build_balanced_text_context(
+                items=formatted_research_results,
+                max_chars=(
+                    settings.max_final_report_context_chars
+                ),
+            )
+        )
 
     source_context = "\n".join(
         (
@@ -478,7 +542,8 @@ async def write_report_node(
         "Answer in the same language as the research "
         "task. Synthesize the researcher findings "
         "into one coherent report. Use only supplied "
-        "evidence. Cite claims using source numbers "
+        "evidence excerpts. Cite claims using the "
+        "source number attached to each Evidence block, "
         "such as [1] and [2]. Do not invent facts or "
         "sources. Clearly state important evidence "
         "limitations. When answering in Chinese, "

@@ -81,6 +81,104 @@ class Source(BaseModel):
 
         return str(value)
 
+
+class Evidence(BaseModel):
+    """One bounded evidence item derived from a source."""
+
+    evidence_id: str = Field(
+        min_length=1,
+        description=(
+            "Stable identifier used to deduplicate "
+            "one evidence item."
+        ),
+    )
+
+    source_id: str = Field(
+        min_length=1,
+        description=(
+            "Identifier of the Source from which "
+            "this evidence was derived."
+        ),
+    )
+
+    research_task: str = Field(
+        min_length=1,
+        description=(
+            "Research task or sub-question that "
+            "this evidence helps answer."
+        ),
+    )
+
+    query: str = Field(
+        min_length=1,
+        description=(
+            "Search query that retrieved the source."
+        ),
+    )
+
+    excerpt: str = Field(
+        min_length=1,
+        description=(
+            "Bounded, coherent source text retained "
+            "for downstream model context."
+        ),
+    )
+
+    relevance_score: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Deterministic relevance estimate for "
+            "the research task."
+        ),
+    )
+
+    authority_score: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Deterministic authority estimate for "
+            "the source."
+        ),
+    )
+
+    @property
+    def selection_score(self) -> float:
+        """Return the score used for bounded selection."""
+
+        return (
+            self.relevance_score * 0.7
+            + self.authority_score * 0.3
+        )
+
+
+def evidence_reducer(
+    current: list[Evidence],
+    updates: list[Evidence],
+) -> list[Evidence]:
+    """Merge evidence by ID and keep its strongest version."""
+
+    merged: list[Evidence] = []
+    positions: dict[str, int] = {}
+
+    for item in [*current, *updates]:
+        position = positions.get(item.evidence_id)
+
+        if position is None:
+            positions[item.evidence_id] = len(merged)
+            merged.append(item)
+            continue
+
+        if (
+            item.selection_score
+            > merged[position].selection_score
+        ):
+            merged[position] = item
+
+    return merged
+
 #错误类型
 class ErrorKind(str, Enum):
     """Categories of errors handled by the research agent."""
@@ -213,6 +311,11 @@ class ResearchState(MessagesState):
         operator.add,
     ]
 
+    evidence: Annotated[
+        list[Evidence],
+        evidence_reducer,
+    ]
+
     errors: Annotated[
         list[AgentError],
         operator.add,
@@ -280,6 +383,11 @@ class ResearcherState(MessagesState):
         operator.add,
     ]
 
+    evidence: Annotated[
+        list[Evidence],
+        evidence_reducer,
+    ]
+
     raw_notes: Annotated[
         list[str],
         operator.add,
@@ -302,6 +410,10 @@ class ResearcherOutputState(BaseModel):
     compressed_research: str = ""
 
     sources: list[Source] = Field(
+        default_factory=list,
+    )
+
+    evidence: list[Evidence] = Field(
         default_factory=list,
     )
 
@@ -383,6 +495,11 @@ class SupervisorState(MessagesState):
         operator.add,
     ]
 
+    evidence: Annotated[
+        list[Evidence],
+        evidence_reducer,
+    ]
+
     raw_notes: Annotated[
         list[str],
         operator.add,
@@ -409,6 +526,10 @@ class SupervisorOutputState(BaseModel):
     )
 
     sources: list[Source] = Field(
+        default_factory=list,
+    )
+
+    evidence: list[Evidence] = Field(
         default_factory=list,
     )
 
