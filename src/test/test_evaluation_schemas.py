@@ -61,3 +61,14 @@ def test_quality_scores_reject_out_of_range():
     raise AssertionError(
         "Scores above five must be rejected."
     )
+
+
+def test_thirty_case_distribution():
+    from collections import Counter
+
+    path = Path(__file__).parents[1] / "evaluation" / "dataset_thirty.jsonl"
+    cases = [EvaluationCase.model_validate_json(line) for line in path.read_text(encoding="utf8").splitlines()]
+    assert len(set(item.id for item in cases)) == len(set(item.question for item in cases)) == 30
+    assert Counter(item.category for item in cases) == {
+        name: 6 for name in ("concept", "comparison", "synthesis", "design", "uncertainty")
+    }

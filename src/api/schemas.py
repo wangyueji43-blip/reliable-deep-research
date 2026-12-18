@@ -3,6 +3,8 @@
 
 from datetime import datetime
 from enum import Enum
+
+from reliable_research.config import ResearchConfig
 from typing import Any, Literal
 
 from pydantic import (
@@ -10,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    field_validator,
 )
 
 
@@ -29,6 +32,7 @@ class CreateResearchTaskRequest(BaseModel):
 
     model_config = ConfigDict(
         extra="forbid",
+        str_strip_whitespace=True,
     )
 
     question: str = Field(
@@ -48,6 +52,15 @@ class CreateResearchTaskRequest(BaseModel):
             "limits."
         ),
     )
+
+    @field_validator("config")
+    @classmethod
+    def validate_runtime_settings(cls, value: dict[str, Any]) -> dict[str, Any]:
+        settings = value.get("configurable", {})
+        ResearchConfig.model_validate(settings)
+        if any(key in settings for key in ("checkpoint_id", "checkpoint_ns")):
+            raise ValueError("The service manages the checkpoint identity.")
+        return value
 
 #输出
 class CreateResearchTaskResponse(BaseModel):
@@ -231,9 +244,9 @@ class RetryResearchTaskRequest(BaseModel):
     force_restart: bool = Field(
         default=False,
         description=(
-            "When false, continue from an unfinished "
-            "checkpoint. When true, start a new graph "
-            "execution instead."
+            "When false, reconcile the checkpoint. "
+            "Force restart is currently unsupported "
+            "and returns HTTP 409."
         ),
     )
 

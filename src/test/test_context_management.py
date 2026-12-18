@@ -277,3 +277,18 @@ def test_formatted_evidence_uses_source_numbers():
     assert selected == [evidence]
     assert "Evidence [1]" in context
     assert evidence.excerpt in context
+
+
+def test_tiny_budget_preserves_text_instead_of_only_separators():
+    assert build_balanced_text_context(["alpha", "beta", "gamma"], 2) == "al"
+
+
+def test_shorter_evidence_keeps_task_coverage():
+    items = [
+        make_evidence(evidence_id="long", task="A", excerpt="x" * 500, relevance=1),
+        make_evidence(evidence_id="short", task="A", excerpt="a", relevance=0.1),
+        make_evidence(evidence_id="b", task="B", excerpt="b", relevance=0.9),
+        make_evidence(evidence_id="c", task="B", excerpt="c", relevance=0.8),
+    ]
+    selected = select_evidence_within_budget(items, max_chars=180)
+    assert {item.research_task for item in selected} == {"A", "B"}

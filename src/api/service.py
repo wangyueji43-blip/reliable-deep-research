@@ -1,9 +1,11 @@
 #  幂等判断、Graph调用、状态更新
 """Application service for research tasks."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from langchain_core.messages import HumanMessage
+from langsmith import trace
 from langgraph.types import Command
 
 from api.repository import (
@@ -90,6 +92,56 @@ class ResearchTaskService:
         task_id: str,
         *,
         continue_from_checkpoint: bool = False,
+        parent_trace_headers: (
+            Mapping[str, str] | None
+        ) = None,
+    ) -> ResearchTaskResponse:
+        """Trace, claim, and execute a pending task."""
+
+        async with trace(
+            name="worker.run_research_task",
+            run_type="chain",
+            inputs={
+                "task_id": task_id,
+                "continue_from_checkpoint": (
+                    continue_from_checkpoint
+                ),
+            },
+            parent=parent_trace_headers,
+            tags=[
+                "task-worker",
+                "deep-research",
+            ],
+            metadata={
+                "task_id": task_id,
+            },
+        ) as worker_run:
+            result = await self._run_claimed_task(
+                task_id,
+                continue_from_checkpoint=(
+                    continue_from_checkpoint
+                ),
+            )
+
+            worker_run.end(
+                outputs={
+                    "task_id": result.task_id,
+                    "status": result.status.value,
+                },
+                metadata={
+                    "task.status": (
+                        result.status.value
+                    ),
+                },
+            )
+
+            return result
+
+    async def _run_claimed_task(
+        self,
+        task_id: str,
+        *,
+        continue_from_checkpoint: bool,
     ) -> ResearchTaskResponse:
         """Claim and execute a pending task."""
 
@@ -108,30 +160,10 @@ class ResearchTaskService:
 
             return self._to_response(current_task)
 
-        config = self._build_graph_config(
-            claimed_task
-        )
-
-        graph_input: Any = {
-            "messages": [
-                HumanMessage(
-                    content=claimed_task.question,
-                )
-            ]
-        }
-
-        if continue_from_checkpoint:
-            snapshot = await self._graph.aget_state(
-                config
-            )
-
-            if snapshot.next:
-                graph_input = None
-
         return await self._execute_graph(
             task=claimed_task,
-            graph_input=graph_input,
-            config=config,
+            graph_input={"messages": [HumanMessage(content=claimed_task.question)]},
+            continue_from_checkpoint=continue_from_checkpoint,
         )
 
     async def resume_task(
@@ -174,16 +206,9 @@ class ResearchTaskService:
                 "payload": request.payload,
             }
 
-        config = self._build_graph_config(
-            claimed_task
-        )
-
         result = await self._execute_graph(
             task=claimed_task,
-            graph_input=Command(
-                resume=resume_value
-            ),
-            config=config,
+            graph_input=Command(resume=resume_value),
         )
 
         return TaskOperationResponse(
@@ -231,13 +256,10 @@ class ResearchTaskService:
                 ),
             )
 
-        pending_task = (
-            await self._repository.prepare_retry(
-                task_id
-            )
+        claimed_task = await self._repository.claim_for_retry(
+            task_id, current_task.updated_at
         )
-
-        if pending_task is None:
+        if claimed_task is None:
             latest_task = (
                 await self._repository.get_by_id(
                     task_id
@@ -254,8 +276,9 @@ class ResearchTaskService:
                 ),
             )
 
-        result = await self.run_task(
-            task_id,
+        result = await self._execute_graph(
+            task=claimed_task,
+            graph_input={"messages": [HumanMessage(content=claimed_task.question)]},
             continue_from_checkpoint=True,
         )
 
@@ -273,21 +296,37 @@ class ResearchTaskService:
         *,
         task: ResearchTaskRecord,
         graph_input: Any,
-        config: dict[str, Any],
+        continue_from_checkpoint: bool = False,
     ) -> ResearchTaskResponse:
         """Execute or resume the graph and persist status."""
 
+        stage = "graph_config"
         try:
-            await self._graph.ainvoke(
-                graph_input,
-                config=config,
-                durability="sync",
-            )
+            config = self._build_graph_config(task)
+            snapshot = None
+            if continue_from_checkpoint:
+                stage = "checkpoint_read"
+                checkpoint = await self._graph.aget_state(config)
+                # A task-table write can fail after the graph has committed.
+                # Reconcile the saved outcome without repeating model calls.
+                if checkpoint.interrupts:
+                    snapshot = checkpoint
+                elif checkpoint.next:
+                    graph_input = None
+                elif self._has_saved_report(checkpoint.values):
+                    snapshot = checkpoint
 
-            snapshot = await self._graph.aget_state(
-                config
-            )
+            if snapshot is None:
+                stage = "graph_execution"
+                await self._graph.ainvoke(
+                    graph_input,
+                    config=config,
+                    durability="sync",
+                )
+                stage = "checkpoint_read"
+                snapshot = await self._graph.aget_state(config)
 
+            stage = "task_result_write"
             if snapshot.interrupts:
                 interrupt_data = (
                     self._serialize_interrupt(
@@ -334,10 +373,7 @@ class ResearchTaskService:
                 or ""
             )
 
-            if api_status in {
-                TaskStatus.SUCCESS,
-                TaskStatus.PARTIAL,
-            }:
+            if self._has_saved_report(values):
                 finished_task = (
                     await self._repository.mark_finished(
                         task_id=task.task_id,
@@ -378,28 +414,28 @@ class ResearchTaskService:
             )
 
         except Exception as exc:
-            failed_task = (
-                await self._repository.mark_failed(
-                    task_id=task.task_id,
-                    errors=[
-                        {
-                            "stage": (
-                                "graph_execution"
-                            ),
-                            "kind": "internal",
-                            "message": (
-                                f"{type(exc).__name__}: "
-                                f"{exc}"
-                            ),
-                            "retryable": True,
-                        }
-                    ],
-                )
+            failed_task = await self._repository.mark_failed(
+                task_id=task.task_id,
+                errors=[{
+                    "stage": stage,
+                    "kind": "internal",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "retryable": stage != "graph_config",
+                }],
             )
 
             return self._to_response(
                 failed_task
             )
+
+    @staticmethod
+    def _has_saved_report(values: Mapping[str, Any]) -> bool:
+        report = values.get("final_report")
+        return (
+            values.get("run_status") in (RunStatus.SUCCESS, RunStatus.PARTIAL)
+            and isinstance(report, str)
+            and bool(report.strip())
+        )
 
     @staticmethod
     def _build_graph_config(
@@ -425,6 +461,36 @@ class ResearchTaskService:
         graph_config["configurable"] = (
             configurable
         )
+
+        graph_config["run_name"] = (
+            "reliable_research_graph"
+        )
+
+        tags = list(
+            graph_config.get("tags", [])
+        )
+
+        for tag in (
+            "langgraph",
+            "deep-research",
+        ):
+            if tag not in tags:
+                tags.append(tag)
+
+        graph_config["tags"] = tags
+
+        metadata = dict(
+            graph_config.get("metadata", {})
+        )
+
+        metadata.update(
+            {
+                "task_id": task.task_id,
+                "thread_id": task.thread_id,
+            }
+        )
+
+        graph_config["metadata"] = metadata
 
         return graph_config
 

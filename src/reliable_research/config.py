@@ -1,6 +1,6 @@
 """Runtime configuration for the research agent."""
 
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.runnables import (
     RunnableConfig,
@@ -13,6 +13,11 @@ from pydantic import (
 
 class ResearchConfig(BaseModel):
     """Runtime rules for one research run."""
+
+    research_mode: Literal["deep", "quick", "auto"] = "deep"
+    require_brief_approval: bool = False
+    max_concurrent_researchers: int = Field(default=2, ge=1, le=4)
+    max_tool_calls_per_round: int = Field(default=4, ge=1, le=16)
 
     tool_timeout_seconds: float = Field(
         default=45.0,

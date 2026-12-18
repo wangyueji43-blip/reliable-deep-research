@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 from langchain_core.tools import (
     BaseTool,
 )
@@ -19,17 +18,6 @@ from reliable_research.tools import (
     get_search_tool,
     research_complete,
     think_tool,
-)
-
-
-ENV_FILE = (
-    Path(__file__).resolve().with_name(
-        ".env"
-    )
-)
-
-load_dotenv(
-    dotenv_path=ENV_FILE,
 )
 
 

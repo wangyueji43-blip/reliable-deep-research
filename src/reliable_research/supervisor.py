@@ -1,7 +1,5 @@
 """Supervisor agent nodes and subgraph."""
 
-from typing import Any
-
 import asyncio
 import json
 from time import time
@@ -47,46 +45,23 @@ from reliable_research.state import (
     ErrorKind,
     RunStatus,
     SupervisorComplete,
+    ResearcherOutputState,
     SupervisorInputState,
     SupervisorOutputState,
     SupervisorState,
 )
 
-from langchain_core.messages import (
-    HumanMessage,
-    SystemMessage,
-)
-
-from reliable_research.model import (
-    get_supervisor_model,
-)
-from reliable_research.state import (
-    AgentError,
-    ConductResearch,
-    ErrorKind,
-    RunStatus,
-    SupervisorComplete,
-    SupervisorState,
-)
+from reliable_research.model import get_supervisor_model
 from reliable_research.tools import (
     think_tool,
-)
-
-from langchain_core.messages import (
-    AIMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
 )
 
 from reliable_research.researcher import (
     researcher_subgraph,
 )
 
-# MAX_SUPERVISOR_ITERATIONS = 3
-# MAX_CONCURRENT_RESEARCHERS = 2
 MAX_SUPERVISOR_ITERATIONS = 2
-MAX_CONCURRENT_RESEARCHERS = 1
+
 #初始化，子图边界
 def initialize_supervisor(
     state: SupervisorState,
@@ -160,7 +135,7 @@ async def supervisor_model_node(
         "researchers. Use ConductResearch to assign "
         "a self-contained task to one researcher. "
         "You may create at most "
-        f"{MAX_CONCURRENT_RESEARCHERS} researcher "
+        f"{settings.max_concurrent_researchers} researcher "
         "tasks in one response. Use think_tool to reflect "
         "on evidence gaps. After researcher results "
         "are returned, inspect them and decide "
@@ -234,15 +209,6 @@ async def supervisor_model_node(
 
     response = execution.value
 
-    print(
-        "Supervisor tool calls:",
-        [
-            tool_call["name"]
-            for tool_call in response.tool_calls
-        ],
-        flush=True,
-    )
-
     return {
         "messages": [
             response,
@@ -312,16 +278,23 @@ async def supervisor_tool_node(
     collected_evidence = []
     collected_raw_notes = []
     supervisor_errors = []
-    #model_node返回的是一组tool_call,而不是一个，
-    #conduct_calls，从AImessage里面获取到
-    #ConductResearch的，也就是多少个子的search
-    conduct_calls = [
-        tool_call
-        for tool_call
-        in latest_message.tool_calls
-        if tool_call["name"]
-        == ConductResearch.__name__
-    ]
+    conduct_calls = []
+    for call in latest_message.tool_calls:
+        if call["name"] != ConductResearch.__name__:
+            continue
+        task = call["args"].get("research_task")
+        if isinstance(task, str) and task.strip():
+            conduct_calls.append(call)
+            continue
+
+        message = "ConductResearch requires a non-empty research_task."
+        tool_messages.append(ToolMessage(
+            content=message, name=call["name"], tool_call_id=call["id"], status="error"
+        ))
+        supervisor_errors.append(AgentError(
+            kind=ErrorKind.INVALID_INPUT, message=message,
+            stage="supervisor_tools", retryable=False, tool_name=call["name"],
+        ))
 
     run_started_at_epoch = state.get(
         "run_started_at_epoch",
@@ -359,23 +332,18 @@ async def supervisor_tool_node(
     else:
         # Limit parallel delegation only after the budget check.
         allowed_conduct_calls = conduct_calls[
-            :MAX_CONCURRENT_RESEARCHERS
+            :settings.max_concurrent_researchers
         ]
         rejected_conduct_calls = conduct_calls[
-            MAX_CONCURRENT_RESEARCHERS:
+            settings.max_concurrent_researchers:
         ]
 
+    async def run_researcher(task: str) -> ResearcherOutputState:
+        output = await researcher_subgraph.ainvoke({"research_task": task}, config=config)
+        return ResearcherOutputState.model_validate(output)
+
     researcher_tasks = [
-        researcher_subgraph.ainvoke(
-            {
-                "research_task": (
-                    tool_call["args"][
-                        "research_task"
-                    ]
-                )
-            },
-            config=config,
-        )
+        run_researcher(tool_call["args"]["research_task"])
         for tool_call
         in allowed_conduct_calls
     ]
@@ -434,25 +402,18 @@ async def supervisor_tool_node(
 
             continue
 
-        compressed_research = output.get(
-            "compressed_research",
-            "",
-        )
-
-        researcher_status = output.get(
-            "run_status",
-            RunStatus.FAILED,
-        )
+        if isinstance(output, asyncio.CancelledError):
+            raise output
+        result = output
+        compressed_research = result.compressed_research
+        researcher_status = result.run_status
 
         if compressed_research:
             research_results.append(
                 compressed_research
             )
 
-        for source in output.get(
-            "sources",
-            [],
-        ):
+        for source in result.sources:
             normalized_url = str(
                 source.url
             )
@@ -469,24 +430,15 @@ async def supervisor_tool_node(
             )
 
         collected_raw_notes.extend(
-            output.get(
-                "raw_notes",
-                [],
-            )
+            result.raw_notes
         )
 
         collected_evidence.extend(
-            output.get(
-                "evidence",
-                [],
-            )
+            result.evidence
         )
 
         supervisor_errors.extend(
-            output.get(
-                "errors",
-                [],
-            )
+            result.errors
         )
 
         tool_content = json.dumps(
@@ -494,9 +446,7 @@ async def supervisor_tool_node(
                 "research_task": (
                     research_task
                 ),
-                "run_status": str(
-                    researcher_status
-                ),
+                "run_status": researcher_status.value,
                 "research_result": (
                     compressed_research
                     or (
@@ -874,8 +824,16 @@ def finalize_supervisor(
     elif research_results:
         final_status = RunStatus.SUCCESS
 
-    else:
+    elif state.get("sources"):
         final_status = RunStatus.PARTIAL
+    else:
+        return {
+            "run_status": RunStatus.FAILED,
+            "errors": [AgentError(
+                stage="finalize_supervisor", kind=ErrorKind.INTERNAL,
+                message="Research ended without findings or sources.", retryable=True,
+            )],
+        }
 
     return {
         "run_status": final_status,

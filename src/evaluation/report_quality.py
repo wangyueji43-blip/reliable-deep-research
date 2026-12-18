@@ -13,7 +13,6 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal
 
-from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
@@ -224,8 +223,6 @@ def build_pairwise_prompt(
 def build_judge_model(model_name: str | None) -> ChatOpenAI:
     """Build a separate judge client from existing provider settings."""
 
-    env_path = Path(__file__).parents[1] / "reliable_research" / ".env"
-    load_dotenv(env_path)
     selected_model = model_name or os.getenv("LLM_MODEL")
     api_key = os.getenv("LLM_API_KEY")
     base_url = os.getenv("LLM_BASE_URL")

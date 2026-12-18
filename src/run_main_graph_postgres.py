@@ -11,9 +11,10 @@ from dotenv import load_dotenv
 
 # Load environment variables before importing
 # LangGraph and the research package.
-ENV_FILE = (
-"/wangyueji43/projects/reliable_deep_research/src/reliable_research/.env"
-)
+SRC_DIR = Path(__file__).resolve().parents[0]
+ENV_FILE = SRC_DIR.parent / ".env"
+if not ENV_FILE.is_file():
+    ENV_FILE = SRC_DIR / "reliable_research" / ".env"
 
 load_dotenv(
     dotenv_path=ENV_FILE,

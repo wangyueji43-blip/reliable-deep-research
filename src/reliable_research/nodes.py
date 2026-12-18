@@ -3,6 +3,7 @@
 from typing import Any
 
 import asyncio
+import re
 
 from time import time
 
@@ -12,6 +13,7 @@ from langchain_core.runnables import (
 
 from reliable_research.error_handling import (
     execute_model_call,
+    execute_tool_call,
 )
 
 from reliable_research.context_management import (
@@ -39,6 +41,7 @@ from reliable_research.state import (
     ResearchState,
     RunStatus,
     ResearchPlan,
+    RoutedResearchPlan,
 )
 
 
@@ -123,19 +126,27 @@ async def create_brief_node(
         }
 
     system_prompt = (
-         "You are a concise research planner. "
-    "Transform the user's request into a short, "
-    "self-contained research brief. Generate exactly "
-    "2 complementary web search queries. Keep each "
-    "query focused and avoid overlap. Keep each "
-    "rationale to one short sentence."
+        "You are a concise research planner. Transform the user request into a short, "
+        "self-contained research brief in the user's language. Generate exactly "
+        "2 complementary web search queries. Keep each query focused and avoid "
+        "overlap. Keep each rationale to one short sentence."
     )
+
+    mode = ResearchConfig.from_runnable_config(config).research_mode
+    if mode == "auto":
+        system_prompt += (
+            " Choose quick for a focused explanation or a bounded comparison "
+            "answerable from two targeted searches of one documentation set. "
+            "Choose deep for open-ended investigations, security or medical topics, "
+            "conflicting sources, or tasks needing multiple independent perspectives. "
+            "When uncertain choose deep."
+        )
 
     execution = await execute_model_call(
         operation=lambda: (
             get_planner_model()
             .with_structured_output(
-                ResearchPlan
+                RoutedResearchPlan if mode == "auto" else ResearchPlan
             )
             .ainvoke(
                 [
@@ -190,9 +201,8 @@ async def create_brief_node(
         "research_brief": (
             plan.research_brief.strip()
         ),
-        "search_queries": (
-            plan.search_queries
-        ),
+        "research_route": plan.research_route if mode == "auto" else mode,
+        "search_queries": plan.search_queries,
         "run_status": RunStatus.RUNNING,
     }
 
@@ -242,45 +252,31 @@ async def search_node(
             ],
         }
 
-    search_tasks = [
-        search_tool.ainvoke(
-            {
-                "query": search_query.query,
-            },
+    # The planner can emit up to five queries. Enforce the fast-path budget
+    # here even when its structured output exceeds the two requested queries.
+    if state.get("research_route") == "quick":
+        search_queries = search_queries[:2]
+
+    async def search_one(query: str):
+        return await execute_tool_call(
+            operation=lambda: search_tool.ainvoke({"query": query}, config=config),
             config=config,
+            stage="search",
+            tool_name=tool_name,
         )
-        for search_query in search_queries
-    ]
 
     search_results = await asyncio.gather(
-        *search_tasks,
-        return_exceptions=True,
+        *(search_one(item.query) for item in search_queries)
     )
-
     collected_sources = []
     source_queries: dict[str, Any] = {}
     search_errors = []
 
-    for search_query, result in zip(
-        search_queries,
-        search_results,
-    ):
-        if isinstance(result, Exception):
-            search_errors.append(
-                AgentError(
-                    kind=ErrorKind.INTERNAL,
-                    message=(
-                        f"Search query "
-                        f"{search_query.query!r} "
-                        f"failed: {result}"
-                    ),
-                    stage="search",
-                    retryable=True,
-                    tool_name=tool_name,
-                )
-            )
+    for search_query, execution in zip(search_queries, search_results):
+        if not execution.succeeded:
+            search_errors.extend(execution.errors)
             continue
-
+        result = execution.value or []
         for source in result:
             collected_sources.append(source)
             source_queries.setdefault(
@@ -315,6 +311,9 @@ async def search_node(
     ]
 
     if not unique_sources:
+        if not search_errors and ResearchConfig.from_runnable_config(config).research_mode == "auto":
+            # Let the supervisor reformulate empty searches, never retry an auth failure here.
+            return {"research_route": "deep", "run_status": RunStatus.RUNNING}
         return {
             "run_status": RunStatus.FAILED,
             "errors": (
@@ -503,7 +502,7 @@ async def write_report_node(
         )
     ]
 
-    evidence_context, _ = (
+    evidence_context, selected_evidence = (
         format_evidence_context(
             evidence=evidence,
             sources=sources,
@@ -526,15 +525,21 @@ async def write_report_node(
             )
         )
 
+    visible_sources = sources[:settings.max_final_sources]
+    evidence_ids = {item.source_id for item in selected_evidence}
+    allowed = {
+        str(index) for index, source in enumerate(visible_sources, 1)
+        if not evidence_context or source.source_id in evidence_ids
+    }
     source_context = "\n".join(
         (
             f"[{index}] {source.title}\n"
             f"URL: {source.url}"
         )
         for index, source in enumerate(
-            sources[:settings.max_final_sources],
-            start=1,
+            visible_sources, start=1,
         )
+        if str(index) in allowed
     )
 
     system_prompt = (
@@ -544,14 +549,23 @@ async def write_report_node(
         "into one coherent report. Use only supplied "
         "evidence excerpts. Cite claims using the "
         "source number attached to each Evidence block, "
-        "such as [1] and [2]. Do not invent facts or "
+        "using only numbers in Available sources. Numbers may have gaps. "
+        "Never renumber, combine numbers in one bracket, or add a bibliography. "
+        "Do not invent facts or "
         "sources. Clearly state important evidence "
         "limitations. When answering in Chinese, "
         "keep the report under about 1000 Chinese "
         "characters."
     )
 
+    original_question = next(
+        (message.content for message in reversed(state.get("messages", []))
+         if isinstance(message, HumanMessage) and isinstance(message.content, str)),
+        research_brief,
+    )
     user_prompt = (
+        f"Original user request (use its language unless requested otherwise):\n"
+        f"{original_question}\n\n"
         f"Research task:\n"
         f"{research_brief}\n\n"
         f"Researcher findings:\n"
@@ -640,6 +654,21 @@ async def write_report_node(
                     retryable=True,
                 )
             ],
+        }
+
+    # Verify references against what the report model could actually see.
+    citations = set(re.findall(r"\[([0-9]+)\]", response_content))
+    if citations - allowed or (allowed and not citations):
+        return {
+            "final_report": response_content.strip(),
+            "messages": [response],
+            "run_status": RunStatus.PARTIAL,
+            "errors": [AgentError(
+                kind=ErrorKind.INVALID_INPUT,
+                message="Report contains an unavailable citation or omits citations.",
+                stage="report_citations",
+                retryable=False,
+            )],
         }
 
     if (

@@ -317,7 +317,7 @@ class ResearchTaskRepository:
             status = %s,
             pending_interrupt = %s,
             updated_at = NOW()
-        WHERE task_id = %s
+        WHERE task_id = %s AND status = 'running'
         RETURNING *;
         """
 
@@ -334,10 +334,7 @@ class ResearchTaskRepository:
             row = await cursor.fetchone()
 
         if row is None:
-            raise ResearchTaskNotFoundError(
-                f"Research task does not exist: "
-                f"{task_id}"
-            )
+            return await self.get_by_id(task_id)
 
         return ResearchTaskRecord.from_row(row)
 
@@ -370,7 +367,7 @@ class ResearchTaskRepository:
             errors = %s,
             pending_interrupt = NULL,
             updated_at = NOW()
-        WHERE task_id = %s
+        WHERE task_id = %s AND status = 'running'
         RETURNING *;
         """
 
@@ -389,10 +386,7 @@ class ResearchTaskRepository:
             row = await cursor.fetchone()
 
         if row is None:
-            raise ResearchTaskNotFoundError(
-                f"Research task does not exist: "
-                f"{task_id}"
-            )
+            return await self.get_by_id(task_id)
 
         return ResearchTaskRecord.from_row(row)
 
@@ -411,7 +405,7 @@ class ResearchTaskRepository:
             errors = %s,
             pending_interrupt = NULL,
             updated_at = NOW()
-        WHERE task_id = %s
+        WHERE task_id = %s AND status = 'running'
         RETURNING *;
         """
 
@@ -428,47 +422,49 @@ class ResearchTaskRepository:
             row = await cursor.fetchone()
 
         if row is None:
-            raise ResearchTaskNotFoundError(
-                f"Research task does not exist: "
-                f"{task_id}"
-            )
+            return await self.get_by_id(task_id)
 
         return ResearchTaskRecord.from_row(row)
 
-    async def prepare_retry(
-        self,
-        task_id: str,
+    async def claim_for_retry(
+        self, task_id: str, updated_at: datetime
     ) -> ResearchTaskRecord | None:
-        """Move a failed task back to pending once."""
-
-        query = """
-        UPDATE research_tasks
-        SET
-            status = %s,
-            pending_interrupt = NULL,
-            updated_at = NOW()
-        WHERE
-            task_id = %s
-            AND status = %s
-        RETURNING *;
-        """
-
+        """Claim the observed failure directly, without exposing a pending task."""
         async with self._pool.connection() as connection:
             cursor = await connection.execute(
-                query,
-                (
-                    TaskStatus.PENDING.value,
-                    task_id,
-                    TaskStatus.FAILED.value,
-                ),
+                """
+                UPDATE research_tasks
+                SET status = 'running', updated_at = clock_timestamp()
+                WHERE task_id = %s AND status = 'failed' AND updated_at = %s
+                RETURNING *
+                """,
+                (task_id, updated_at),
             )
-
             row = await cursor.fetchone()
+        return ResearchTaskRecord.from_row(row) if row else None
 
-        if row is None:
-            return None
-
-        return ResearchTaskRecord.from_row(row)
+    async def recover_stopped_task(
+        self, task_id: str, updated_at: datetime
+    ) -> bool:
+        """Offline repair after stopping workers. Reject stale operator snapshots."""
+        error = {
+            "stage": "worker_recovery",
+            "kind": "internal",
+            "message": "Worker stopped before the task was finalized.",
+            "retryable": True,
+        }
+        async with self._pool.connection() as connection:
+            cursor = await connection.execute(
+                """
+                UPDATE research_tasks
+                SET status = 'failed', updated_at = clock_timestamp(),
+                    errors = errors || %s, pending_interrupt = NULL
+                WHERE task_id = %s AND status IN ('running', 'pending')
+                    AND updated_at = %s
+                """,
+                (Jsonb([error]), task_id, updated_at),
+            )
+            return cursor.rowcount == 1
 
     async def claim_for_resume(
         self,
@@ -491,7 +487,7 @@ class ResearchTaskRepository:
             task_id = %s
             AND status = %s
             AND (
-                %s IS NULL
+                %s::text IS NULL
                 OR pending_interrupt ->> 'interrupt_id'
                     = %s
             )

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from evaluation.metrics import evaluate_hard_gates
+from evaluation.metrics import calculate_objective_metrics, evaluate_hard_gates
 from evaluation.schemas import EvaluationRecord
 
 
@@ -60,6 +60,14 @@ def load_latest_records(
                 f"found {record.agent_variant!r} at line {line_number}."
             )
 
+        # Reconstruct missing metrics for older JSONL records.
+        if not {"invalid_citation_count", "citation_check_failed"}.issubset(
+            record.objective.model_fields_set
+        ):
+            record.objective = calculate_objective_metrics(
+                record.objective.run_status, record.final_report, record.sources,
+                record.errors, record.objective.duration_seconds,
+            )
         latest[record.case.id] = record
 
     return latest
@@ -232,6 +240,8 @@ def validate_case_sets(
         variant: set(records)
         for variant, records in records_by_variant.items()
     }
+    if not case_sets or not all(case_sets.values()):
+        raise ValueError("No completed evaluation records for at least one variant.")
     reference_variant = next(iter(case_sets))
     reference_cases = case_sets[reference_variant]
 
@@ -243,6 +253,12 @@ def validate_case_sets(
                 f"Case mismatch for {variant}: missing={missing}, "
                 f"extra={extra}."
             )
+
+        for case_id in case_ids:
+            reference = records_by_variant[reference_variant][case_id]
+            current = records_by_variant[variant][case_id]
+            if reference.case != current.case or reference.agent_model != current.agent_model:
+                raise ValueError(f"Question or model mismatch for {variant}/{case_id}")
 
     return sorted(reference_cases)
 
@@ -290,6 +306,7 @@ def build_markdown(
         "linear": "Linear Baseline",
         "multi_agent": "Multi-Agent Baseline",
         "reliable": "Reliable Agent",
+        "adaptive": "Adaptive Agent",
     }
     lines = [
         "# Agent Architecture Evaluation Report",
@@ -298,13 +315,11 @@ def build_markdown(
         "",
         "## Method",
         "",
-        "All three variants used the same 15-case dataset, model provider, "
-        "search configuration, 360-second per-case budget, and deterministic "
-        "metric implementation. When a JSONL file contained repeated runs, "
-        "only the last valid record for each case ID was used.",
+        f"Compared {len(summaries)} workflows on {len(case_ids)} matched questions. "
+        "Each row uses the last record per question in the supplied file.",
         "",
-        "The normal evaluation measures execution outcomes and cost proxies; "
-        "it does not by itself prove factual correctness or report quality.",
+        "Token counts measure usage. Citation checks cover numbering, presence and recorded evidence-check errors. "
+        "Factual accuracy and coverage need separate review.",
         "",
         "## Aggregate comparison",
         "",
@@ -313,7 +328,7 @@ def build_markdown(
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
-    for variant in ("linear", "multi_agent", "reliable"):
+    for variant in summaries:
         summary = summaries[variant]
         avg = summary["averages"]
         lines.append(
@@ -330,53 +345,33 @@ def build_markdown(
             f"{summary['totals']['errors']} |"
         )
 
-    linear_avg = summaries["linear"]["averages"]
-    multi_avg = summaries["multi_agent"]["averages"]
-    reliable_avg = summaries["reliable"]["averages"]
-    success_point_change = (
-        summaries["reliable"]["success_rate"]
-        - summaries["multi_agent"]["success_rate"]
-    ) * 100
-    lines.extend(
-        [
-            "",
-            "### Cost and reliability deltas",
-            "",
-            f"- Multi-Agent vs Linear: average time increased by "
-            f"{pct(relative_change(multi_avg['duration_seconds'], linear_avg['duration_seconds']))} "
-            f"and average tokens increased by "
-            f"{pct(relative_change(multi_avg['tokens'], linear_avg['tokens']))}.",
-            f"- Reliable vs Multi-Agent: success rate "
-            f"+{success_point_change:.1f} percentage points, average time changed by "
-            f"{pct(relative_change(reliable_avg['duration_seconds'], multi_avg['duration_seconds']))}, "
-            f"and average tokens changed by "
-            f"{pct(relative_change(reliable_avg['tokens'], multi_avg['tokens']))}.",
-            "- Citation count is a syntactic count of markers such as `[1]`; "
-            "it does not establish citation correctness or claim support.",
-        ]
-    )
-
-    lines.extend(
-        [
-            "",
-            "## Per-case status",
-            "",
-            "| Case | Linear | Multi-Agent | Reliable |",
-            "|---|---|---|---|",
-        ]
-    )
-
+    lines.extend([
+        "", "## Paired runs", "",
+        "| Case | Workflow | Observed route | Status | Seconds | Tokens | Cited / collected |",
+        "|---|---|---|---|---:|---:|---:|",
+    ])
     for case_id in case_ids:
-        statuses = {
-            variant: records_by_variant[variant][
-                case_id
-            ].objective.run_status.value
-            for variant in records_by_variant
-        }
-        lines.append(
-            f"| `{case_id}` | {statuses['linear']} | "
-            f"{statuses['multi_agent']} | {statuses['reliable']} |"
-        )
+        for variant, records in records_by_variant.items():
+            record = records[case_id]
+            metrics = record.objective
+            route = " → ".join(
+                event.name for event in record.trace_events
+                if event.event_type == "node" and event.name in {"search", "research_supervisor"}
+            )
+            lines.append(
+                f"| {case_id} | {labels[variant]} | {route or 'unknown'} | "
+                f"{metrics.run_status.value} | {metrics.duration_seconds:.2f} | "
+                f"{record.trajectory.token_usage.total_tokens} | "
+                f"{metrics.cited_source_count}/{metrics.source_count} |"
+            )
+
+    if "adaptive" in summaries and "reliable" in summaries:
+        lines.extend(["", "## Adaptive change relative to the reliable workflow", ""])
+        for metric in ("tokens", "duration_seconds"):
+            baseline = summaries["reliable"]["totals"][metric]
+            if baseline:
+                delta = relative_change(summaries["adaptive"]["totals"][metric], baseline)
+                lines.append(f"- {metric} {delta:+.1%}")
 
     recovery = fault_summary["transient_recovery"]
     baseline_failure = fault_summary["baseline_transient_failure"]
@@ -400,20 +395,6 @@ def build_markdown(
             f"{fail_fast['passed']}/{fail_fast['total']} |",
             f"| Compression/report fallback preserves evidence | "
             f"{fallback['passed']}/{fallback['total']} |",
-            "",
-            "## Interpretation",
-            "",
-            "- The Reliable Agent completed all 15 normal cases in its latest "
-            "run, while the no-retry Multi-Agent baseline completed 13.",
-            "- The Reliable Agent normal run recorded zero retries, so the "
-            "normal-run difference alone cannot be attributed causally to "
-            "retry logic.",
-            "- The deterministic fault-injection suite separately verifies "
-            "that retryable failures recover under the Reliable policy, while "
-            "authentication and unknown-tool errors stop immediately.",
-            "- A successful Linear run does not establish equal answer quality. "
-            "The current report intentionally excludes subjective semantic "
-            "quality scoring.",
             "",
             "## Source files",
             "",
@@ -445,6 +426,9 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=DEFAULT_VARIANT_FILES["reliable"],
     )
+    parser.add_argument("--adaptive", type=Path, help="Include adaptive routing results.")
+    parser.add_argument("--skip-multi-agent", action="store_true",
+                        help="Omit the additional no-retry baseline.")
     parser.add_argument(
         "--fault-results",
         type=Path,
@@ -470,6 +454,10 @@ def main() -> None:
         "multi_agent": args.multi_agent,
         "reliable": args.reliable,
     }
+    if args.skip_multi_agent:
+        del variant_files["multi_agent"]
+    if args.adaptive:
+        variant_files["adaptive"] = args.adaptive
     records_by_variant = {
         variant: load_latest_records(path, variant)
         for variant, path in variant_files.items()

@@ -319,7 +319,9 @@ def select_evidence_within_budget(
     )
 
     for task in task_order:
-        try_add(by_task[task][0])
+        for candidate in by_task[task]:
+            if try_add(candidate):
+                break
 
     # Then spend the remaining budget on the strongest unused items.
     remaining_items = sorted(
@@ -420,6 +422,9 @@ def build_balanced_text_context(
     if len(complete_context) <= max_chars:
         return complete_context
 
+    # Reserve space for at least one character per retained item.
+    max_items = (max_chars + len(separator)) // (1 + len(separator))
+    normalized_items = normalized_items[:max_items]
     separator_budget = len(separator) * (
         len(normalized_items) - 1
     )

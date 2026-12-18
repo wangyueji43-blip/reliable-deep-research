@@ -19,11 +19,10 @@ PROJECT_ROOT = (
     Path(__file__).resolve().parents[1]
 )
 
-ENV_FILE = (
-    PROJECT_ROOT
-    / "reliable_research"
-    / ".env"
-)
+SRC_DIR = Path(__file__).resolve().parents[1]
+ENV_FILE = SRC_DIR.parent / ".env"
+if not ENV_FILE.is_file():
+    ENV_FILE = SRC_DIR / "reliable_research" / ".env"
 
 TAVILY_MCP_SERVER_NAME = (
     "tavily_remote"

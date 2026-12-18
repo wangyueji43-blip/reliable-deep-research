@@ -3,7 +3,7 @@
 import operator
 from enum import Enum
 from typing import Annotated
-from typing import TypedDict
+from typing import Literal, TypedDict
 from langgraph.graph import MessagesState
 from pydantic import (
     BaseModel, 
@@ -296,6 +296,12 @@ ResearchPlan(
     ],
 )"""
 #ResearchInputState 外部调用者需要传入什么
+class RoutedResearchPlan(ResearchPlan):
+    """Choose a workflow while creating the brief, without an extra model call."""
+
+    research_route: Literal["quick", "deep"]
+
+
 class ResearchInputState(MessagesState):
     """Public input accepted by the research graph."""
 
@@ -303,7 +309,8 @@ class ResearchInputState(MessagesState):
 class ResearchState(MessagesState):
     """Internal state shared by research graph nodes."""
 
-    research_brief: str 
+    research_brief: str
+    research_route: Literal["quick", "deep"]
 
     search_queries: list[SearchQuery]
     sources: Annotated[

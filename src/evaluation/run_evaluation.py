@@ -124,6 +124,10 @@ def load_reusable_records(
             record = EvaluationRecord.model_validate(
                 json.loads(line)
             )
+            if record.agent_model != os.getenv("LLM_MODEL", "unknown_model"):
+                continue
+            if any(error.stage == "report_citations" for error in record.errors):
+                continue
             if record.agent_variant != variant_name:
                 continue
             if not evaluate_hard_gates(
@@ -188,6 +192,9 @@ async def run_case(
 
     config = {
         "callbacks": [collector],
+        "run_name": f"research-eval/{variant.name}/{case.id}",
+        "tags": ["research-eval", variant.name],
+        "metadata": {"case_id": case.id, "run_number": run_number},
         "configurable": configurable,
     }
 
@@ -457,7 +464,7 @@ async def async_main(
                 case.id
             )
 
-            if record is None:
+            if record is None or record.case != case:
                 record = await run_case(
                     case=case,
                     run_number=args.run_number,

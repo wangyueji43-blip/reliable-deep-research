@@ -177,6 +177,12 @@ def calculate_objective_metrics(
         citation_count=len(
             citation_numbers
         ),
+        citation_check_failed=any(
+            get_value(error, "stage", "") == "report_citations" for error in errors
+        ),
+        invalid_citation_count=sum(
+            number < 1 or number > len(sources) for number in citation_numbers
+        ),
         cited_source_count=len(
             cited_source_numbers
         ),
@@ -224,6 +230,12 @@ def evaluate_hard_gates(
         issues.append(
             "The report does not cite its sources."
         )
+
+    if metrics.invalid_citation_count:
+        issues.append("The report references an out-of-range source number.")
+
+    if metrics.citation_check_failed:
+        issues.append("The report failed the generation-time evidence citation check.")
 
     return HardGateResult(
         passed=not issues,

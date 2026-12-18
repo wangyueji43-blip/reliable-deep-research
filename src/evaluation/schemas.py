@@ -153,6 +153,8 @@ class ObjectiveMetrics(BaseModel):
     citation_count: int = Field(
         ge=0,
     )
+    citation_check_failed: bool = False
+    invalid_citation_count: int = Field(default=0, ge=0)
     cited_source_count: int = Field(
         ge=0,
     )

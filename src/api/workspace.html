@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>研究工作台 · Reliable Deep Research</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#1e3430;font:15px/1.7 "Microsoft YaHei",sans-serif}
+header{background:#133b33;color:white}nav,main{max-width:1190px;margin:auto;padding:0 32px}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}nav{height:70px}nav b{font:600 21px Georgia}nav span{color:#c9e5d9;font-size:13px}
+main{padding-top:32px;padding-bottom:60px}h1{font-size:26px;margin:0 0 18px}h2{font-size:18px;margin:0 0 14px}h3{font-size:17px;margin:24px 0 8px}
+section,aside,form{background:white;border:1px solid #dce2db;border-radius:13px;padding:24px}textarea{resize:vertical;width:100%;border:0;font:inherit;color:inherit;min-height:76px;font-size:17px}button,select{background:white;border:1px solid #cdd9d1;border-radius:8px;font:inherit;color:inherit;cursor:pointer;padding:8px 14px}button:hover,button.active{background:#e2f0e9;border-color:#80a795}button.primary{background:#12634f;color:white;padding-inline:24px}button:disabled{opacity:.5;cursor:default}label,small,.meta{color:#5c7069;font-size:13px}.actions{display:flex;gap:16px;align-items:center;flex-wrap:wrap;border-top:1px solid #e5e9e6;padding-top:16px}.actions button{margin-left:auto}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0;align-items:center}.tabs button{font-size:13px;padding:6px 12px}
+.grid{display:grid;grid-template-columns:minmax(0,2.15fr) minmax(260px,1fr);gap:20px;align-items:start}article{line-height:1.95;overflow-wrap:anywhere}article p{margin:10px 0}article pre{overflow:auto;background:#f4f6f4;padding:12px}code{font-family:Consolas,monospace;background:#edf1ed;padding:2px 4px}a{color:#146e58;text-decoration:none}a:hover{text-decoration:underline}article a{font-size:12px;font-weight:bold;padding:1px 3px;background:#e5f3ec;border-radius:4px}aside a{display:block;line-height:1.55;padding:13px 0;border-top:1px solid #e4e9e5;overflow-wrap:anywhere}aside a:target{background:#e1f2e7}aside small{display:block;margin-top:5px}.meta{margin-bottom:16px}#status{color:#16654e;font-weight:bold}#notice{color:#904916;white-space:pre-wrap}#notice:empty{display:none}#ops button{margin:5px}details{margin-top:18px}summary{cursor:pointer}table{font-size:13px;border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:7px;border:1px solid #dce5e0}th{background:#eef4ef}
+@media(max-width:740px){.grid{grid-template-columns:1fr}nav,main{padding:16px}nav b{font-size:17px}form,section,aside{padding:16px}.actions{gap:8px}nav span{font-size:11px}}
+</style>
+<header><nav><b>Reliable Deep Research</b><span id="connection">本地样例</span></nav></header>
+<main><h1>研究工作台</h1>
+<form id="request"><textarea id="question" aria-label="研究问题" maxlength="10000" required placeholder="输入研究问题，例如 LangGraph 如何处理并行状态更新？"></textarea>
+<div class="actions"><select id="mode" aria-label="研究模式"><option value="auto">自动选择</option><option value="quick">快速检索</option><option value="deep">深度研究</option></select>
+<label><input type="checkbox" id="review"> 搜索前确认简报</label><button class="primary" id="submit">开始研究 →</button></div></form>
+<div id="tabs" class="tabs"><small>历史样例</small></div>
+<p id="notice" role="alert"></p>
+<div class="grid"><section><div class="row"><strong id="status" role="status"></strong><button id="save">导出 Markdown</button></div>
+<div id="meta" class="meta"></div><div id="ops"></div><article id="report"></article></section>
+<aside><h2 id="count">参考来源</h2><div id="sources"></div></aside></div>
+</main>
+<script>
+const samples = [
+  {
+    "label": "并行状态合并",
+    "question": "请解释 LangGraph 中 State、Node 和 Reducer 的作用，并说明 Reducer 在并行节点更新同一 State 字段时解决了什么问题。",
+    "status": "success",
+    "final_report": "# LangGraph 中 State、Node 与 Reducer 的作用及并行冲突处理\n\n在 LangGraph 架构中，**State（状态）**是图执行过程中共享的数据结构，通常定义为 `TypedDict`，用于存储节点间传递的信息 [1][2]。**Node（节点）**是执行具体逻辑的函数，接收当前 State 并返回更新后的数据字典 [2][3]。\n\n**Reducer（归约器）**是控制 State 更新方式的关键机制。默认情况下，节点返回的值会直接覆盖（Override）State 中的对应字段 [1][3]。Reducer 允许开发者定义如何将新值与现有值合并，例如通过 `operator.add`实现列表追加或自定义合并逻辑 [1][3]。其函数签名通常为 `(left, right) -> merged`，其中 `left` 为当前状态值，`right` 为节点返回的新值 [1][3]。\n\n### 并行节点更新同一字段的冲突解决\n\n当多个节点并行运行且尝试更新同一个 State 字段时，若无 Reducer，LangGraph 无法确定如何合并这些并发写入，从而引发冲突 [4][5]。例如，若两个并行节点分别向 `findings` 键写入不同值，系统会检测到无效更新并抛出错误 [6]。\n\nReducer 在此场景下解决了以下问题：\n1. **防止数据丢失**：避免后执行的节点覆盖先执行节点的输出 [5]。\n2. **确定性合并**：提供明确的规则（如列表拼接）来整合来自不同分支的更新，确保工作流的一致性和可预测性 [5]。\n3. **支持 Fan-out/Fan-in 模式**：在并行发散后再汇聚的场景中，Reducer 使得多个独立节点能够安全地共享并修改同一状态键 [4]。\n\n因此，在处理并行逻辑时，必须为共享的 State 字段配置合适的 Reducer，或使用唯一的键名以避免冲突 [4]。",
+    "sources": [
+      {
+        "title": "3. LangGraph - LangGraph State Reducer & 메시지 상태 관리 학습 매뉴얼",
+        "url": "https://devspoon.tistory.com/401"
+      },
+      {
+        "title": "Medium",
+        "url": "https://medium.com/@koreymstafford/langgraph-state-basics-f2852b315849"
+      },
+      {
+        "title": "Stateの更新方法を制御する (LangGraph) #Python - Qiita",
+        "url": "https://qiita.com/ameRese/items/0d4669c8f74dd23b11e4"
+      },
+      {
+        "title": "LangGraph-Tutorials/5_essay_workflow.ipynb at main · Ut-Niv/LangGraph-Tutorials | Utkarsh Agrawal",
+        "url": "https://www.linkedin.com/posts/utkarsh-agrawal-3b84411a1_langgraph-tutorials5essayworkflowipynb-activity-7513895490950979584-hSXK"
+      },
+      {
+        "title": "LangGraph Reducer Combines Updates in Parallel Execution | Aditya Kumar posted on the topic | LinkedIn",
+        "url": "https://www.linkedin.com/posts/aditya-kumar-5119837b_langgraph-reducer-agenticai-activity-7489484023241527298-nUgB"
+      },
+      {
+        "title": "03. State Nodes Edges — Building Production AI Agents with LangGraph: A Complete Hands-On Course",
+        "url": "https://www.youtube.com/watch?v=B7rzGoMxqCE"
+      }
+    ],
+    "meta": "自动路由 · 快速检索　21.03 秒　2,851 Token"
+  },
+  {
+    "label": "跨会话记忆",
+    "question": "请比较 LangGraph Checkpointer 和 Store 的区别，说明它们分别适合保存什么数据，并给出多轮 Agent 中的使用示例。",
+    "status": "success",
+    "final_report": "# LangGraph Checkpointer 与 Store 对比报告\n\n## 1. 核心定位与区别\nLangGraph 中的 `Checkpointer` 和 `Store` 分别解决不同维度的状态持久化问题，二者不可混淆：\n\n*   **Checkpointer（会话内状态）**：用于在单个 `thread_id` 内持久化工作流状态。它的主要作用是让 Agent 能够恢复特定的对话流程，例如在中断、崩溃或人工审核步骤后继续执行 [2][3]。如果仅使用 Checkpointer，Agent 只能在当前会话中记忆信息；一旦开启新会话（即新的 thread），之前的记忆将丢失，因为每个线程拥有独立的检查点 [3]。\n*   **Store（跨会话长期记忆）**：用于在不同线程之间持久化信息。它通过 `user_id` 和 `namespace` 将记忆范围限定到特定用户，实现真正的长期记忆 [1][2]。Store 允许信息跨越不同的对话线程进行保存和检索，从而弥补 Checkpointer 无法跨会话记忆的缺陷 [2]。\n\n**关键结论**：Checkpointing ≠ Long-Term Memory。前者帮助恢复工作流，后者支持信息的跨线程持久化与检索 [1][2]。\n\n## 2. 适用数据类型\n*   **Checkpointer 适合保存**：\n    *   当前对话的完整消息历史（Messages）。\n    *   工作流的中间状态变量。\n    *   需要精确恢复到某一时刻的执行上下文 [3][4]。\n*   **Store 适合保存**：\n    *   用户的长期偏好（如“喜欢深色模式”、“首选 Python 示例”）。\n    *   跨会话的事实性知识。\n    *   需要通过语义搜索（`Store.search()`）动态检索的相关记忆片段 [1][5]。\n\n## 3. 多轮 Agent 使用示例\n\n### A. 使用 Checkpointer 保持会话连续性\n在同一 `thread_id` 下，Agent 可以记住之前提到的信息。若更换 `thread_id`，则视为全新对话 [4]。\n\n```python\n# 配置相同的 thread_id 以维持会话状态\nconfig = {\"configurable\": {\"thread_id\": \"user-123-session-1\"}}\n\n# 第一轮：告知偏好\nresult = agent.invoke(\n    {\"messages\": [{\"role\": \"user\", \"content\": \"My name is Alex and I prefer Python examples.\"}]},\n    config=config\n)\n\n# 第二轮：同一会话中询问记忆\nresult2 = agent.invoke(\n    {\"messages\": [{\"role\": \"user\", \"content\": \"What do you remember about my preferences?\"}]},\n    config=config # 相同 thread_id，因此能回忆起 Alex 和 Python 偏好\n)\n```\n\n### B. 使用 Store 实现跨会话长期记忆\nStore 需要在每一轮交互中显式地“检索”和“存储”记忆。典型流程为：推理前检索相关记忆 -> 调用 LLM -> 存储新交换的信息 [5]。\n\n```python\n# 假设已初始化 store 并绑定到 Agent\n# 场景：用户在某个会话中表达偏好，该偏好应被存入 Store 以便未来其他会话使用\n\n# 1. 存储记忆 (通常在节点函数中执行)\ndef store_memory(state, config, store):\n    # 提取最后一条消息中的工具调用或内容\n    last_message = state[\"messages\"][-1]\n    # ... 解析逻辑 ...\n    # 将关键事实存入 Store，关联 user_id\n    store.put((\"users\", \"user-123\"), \"preference_dark_mode\", {\"value\": True})\n    return {}\n\n# 2. 检索记忆 (在构建 Prompt 时执行)\n# 从 Store 中搜索与当前查询相关的记忆，注入到 Agent Context 中\nmemories = store.search(\"user-123\", query=\"preferences\")\ncontext = f\"User Preferences: {memories}\"\n# 将 context 传递给 LLM\n```\n\n## 4. 证据局限性说明\n提供的证据主要侧重于概念区分和基础代码片段，缺乏关于 Store 底层存储机制（如向量数据库集成细节）以及大规模并发下性能差异的具体数据。此外，Evidence [6] 的代码片段存在格式混乱，仅能提取部分逻辑意图，具体实现需参考官方文档。",
+    "sources": [
+      {
+        "title": "Nishant Kumar on Facebook: \"🧠 **LangGraph Long-Term Memory — Checkpointer vs Store** How do you persist memory across different …\"",
+        "url": "https://www.facebook.com/groups/2249498416/posts/10165613857188417"
+      },
+      {
+        "title": "Nishant Kumar on Facebook: \"🧠 **LangGraph Long-Term Memory — Checkpointer vs Store** How do you persist memory across different …\"",
+        "url": "https://www.facebook.com/groups/python.morioh/posts/4546587722291307"
+      },
+      {
+        "title": "LangGraph Checkpointer vs Store: Why Your Agent Forgets Across Threads | memnode",
+        "url": "https://memnode.dev/articles/langgraph-checkpointer-vs-store"
+      },
+      {
+        "title": "Long-Term Memory LangChain Agents: LangGraph and LangMem Guide",
+        "url": "https://atlan.com/know/long-term-memory-langchain-agents"
+      },
+      {
+        "title": "How to Implement Long-Term Memory for AI Agents (2026)",
+        "url": "https://atlan.com/know/how-to-implement-long-term-memory-ai-agents"
+      },
+      {
+        "title": "Build LangGraph Agent with Long-term Memory",
+        "url": "https://blog.futuresmart.ai/how-to-build-langgraph-agent-with-long-term-memory"
+      }
+    ],
+    "meta": "自动路由 · 快速检索　20.17 秒　3,149 Token"
+  },
+  {
+    "label": "路由与任务分发",
+    "question": "请比较 LangGraph 中 Conditional Edge、Command 和 Send 的作用，重点说明它们在静态路由、动态路由和并行任务分发中的区别。",
+    "status": "success",
+    "final_report": "# LangGraph 控制流机制对比报告\n\n本报告基于官方文档与社区示例，对比 LangGraph 中 Conditional Edge、Command 和 Send 在静态路由、动态路由及并行任务分发中的作用。\n\n### 1. 静态路由 vs. 动态路由 (Conditional Edge)\n**静态路由**通过 `workflow.add_edge(\"A\", \"B\")` 实现，节点间连接固定，始终指向同一目标 [2]。这种“单轨”流程无法根据运行时状态进行分支 [1]。\n\n**动态路由**则依赖 **Conditional Edge** (`workflow.add_conditional_edges()`)。它允许工作流根据当前状态（State）在运行时做出决策，例如区分计费问题与投诉并导向不同处理节点 [1][3]。这是实现 ReAct Agent 循环和多意图路由的基础 [3]。\n\n### 2. Command：控制图执行流程\n**Command** 主要用于返回一个“命令”，指示 LangGraph 引擎下一步的执行路径或状态更新 [4]。\n*   **作用层级**：控制图（Graph）的整体执行流程 [4]。\n*   **典型场景**：普通节点间的跳转（如 `goto=\"analyze\"`）或 LLM Agent 选择下一个节点 [4]。\n*   **执行特性**：通常阻塞等待下一步 tick，用于定义明确的控制流逻辑 [4]。\n\n### 3. Send：动态并行任务分发\n**Send** 用于在当前运行时（Runtime）中动态生成消息事件，实现从协调者到多个工作者节点的广播 [4]。\n*   **作用层级**：动态创建工作者节点，支持 Map-Reduce 模式 [6]。\n*   **典型场景**：向多个节点同时派发子任务，建立“协调者→多个工作者”的多线程式通信 [4]。\n*   **执行特性**：非阻塞，立即发出任务；每个 `Send` 对象指定目标节点及输入数据，LangGraph 并行运行这些调用 [6]。若多个 Worker 写入相同状态键，需使用 Reducer 合并更新 [6]。值得注意的是，Worker 接收的是 `Send` 传递的特定数据，而非完整图状态 [6]。\n\n### 总结区别\n| 特性 | Conditional Edge | Command | Send |\n| :--- | :--- | :--- | :--- |\n| **核心用途** | 基于状态的动态路由决策 | 控制图执行流程（跳转/更新） | 动态并行任务分发 |\n| **路由类型** | 动态路由 | 可结合静态/动态逻辑 | 并行分发 |\n| **执行方式** | 条件判断后选择单一或多路径 | 返回指令给引擎 | 异步派发多个实例 |\n| **状态影响** | 读取状态以决定路径 | 可更新状态并改变流向 | 传递局部数据，不直接修改全局流向 |\n\n**证据局限性说明**：部分来源（如 [5]）提及 `Command(goto=[Send(...)])` 的组合用法，表明两者可协同工作，但主要语义差异仍以上述分类为准。",
+    "sources": [
+      {
+        "title": "LangGraph Conditional Edges: Dynamic Routing Guide - machinelearningplus",
+        "url": "https://machinelearningplus.com/gen-ai/langgraph-conditional-edges-routing-decisions"
+      },
+      {
+        "title": "Routing with Conditional Edges in LangGraph | Grasp",
+        "url": "https://paths.grasp.study/courses/ddc41f0f-814b-4ba3-bf82-344d6b55f1e2/modules/f69d1c1c-ffb2-4329-b0ae-3bb0a2e14d4d/lessons/13189911-b962-4598-9092-11eba35fef11"
+      },
+      {
+        "title": "Conditional Edges and Dynamic Routing | estelledc/langchain-langgraph-langsmith-tutorial | DeepWiki",
+        "url": "https://deepwiki.com/estelledc/langchain-langgraph-langsmith-tutorial/4.2-conditional-edges-and-dynamic-routing"
+      },
+      {
+        "title": "LangGraph-Send API 动态创建工作者节点_czhcc-AI Agent技术社区",
+        "url": "https://agent.csdn.net/6a4f2d4d662f9a54cb8cb95d.html"
+      },
+      {
+        "title": "Medium",
+        "url": "https://medium.com/@gmurro/parallel-nodes-in-langgraph-managing-concurrent-branches-with-the-deferred-execution-d7e94d03ef78"
+      },
+      {
+        "title": "https://docs.langchain.com/oss/python/langgraph/graph-api-send-command.md",
+        "url": "https://docs.langchain.com/oss/python/langgraph/graph-api-send-command.md"
+      }
+    ],
+    "meta": "自动路由 · 快速检索　30.04 秒　3,077 Token"
+  }
+];
+const el = id => document.getElementById(id);
+const live = location.protocol.startsWith('http');
+const labels = {pending:'等待执行', running:'研究中', waiting:'等待确认', failed:'任务结束', partial:'部分完成', success:'已完成'};
+let current, generation = 0, pendingKey, lastPayload;
+function text(tag, value, parent) {
+  const item = document.createElement(tag);
+  item.textContent = value;
+  parent.append(item);
+  return item;
+}
+function inline(parent, line) {
+  for (const part of line.split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60|\[\d+\])/g)) {
+    if (part.startsWith('**') && part.endsWith('**')) text('strong', part.slice(2,-2), parent);
+    else if (part.startsWith('\x60') && part.endsWith('\x60')) text('code', part.slice(1,-1), parent);
+    else if (/^\[\d+\]$/.test(part) && current.sources[Number(part.slice(1,-1))-1])
+      text('a',part,parent).href='#ref-'+part.slice(1,-1);
+    else parent.append(part);
+  }
+}
+function renderReport(content) {
+  const box=el('report');
+  box.replaceChildren();
+  let pre, table;
+  for (const line of content.split('\n')) {
+    if (line.startsWith('\x60\x60\x60')) { pre=pre?null:text('pre','',box); continue; }
+    if (pre) { pre.append(line+'\n'); continue; }
+    if (line.startsWith('|') && line.trimEnd().endsWith('|')) {
+      if (/^[| :\-]+$/.test(line)) continue;
+      const tag=table?'td':'th';
+      table ||= text('table','',box);
+      const row=text('tr','',table);
+      for (const cell of line.trim().slice(1,-1).split('|')) inline(text(tag,'',row),cell.trim());
+      continue;
+    }
+    table=null;
+    if (line.trim()) inline(text(/^#+ /.test(line)?'h3':'p','',box),line.replace(/^#+ /,'').replace(/^\s*[-*] +/,'• '));
+  }
+}
+function show(task) {
+  current=task;
+  const sample=Boolean(task.label);
+  el('status').textContent=(sample?'历史报告 · ':'')+labels[task.status];
+  el('meta').textContent=sample?task.meta:task.question;
+  el('save').disabled=!task.final_report;
+  el('sources').replaceChildren();
+  el('count').textContent='参考来源 · '+task.sources.length;
+  task.sources.forEach((source,i)=>{
+    const link=text('a','['+(i+1)+'] '+source.title,el('sources'));
+    link.id='ref-'+(i+1);
+    if (/^https?:\/\//i.test(source.url)) {
+      link.href=source.url; link.target='_blank'; link.rel='noopener noreferrer';
+      text('small',new URL(source.url).hostname,link);
+    }
+  });
+  el('ops').replaceChildren();
+  const brief=task.pending_interrupt?.payload?.research_brief;
+  renderReport(task.final_report || brief || (task.status==='running'?'正在收集资料并整理证据…':''));
+  if (task.errors?.length) {
+    const details=text('details','',el('report'));
+    text('summary','查看异常记录（'+task.errors.length+'）',details);
+    task.errors.forEach(e=>text('p',e.stage+' · '+e.kind,details));
+  }
+  if (sample) return;
+  if (task.status==='waiting') {
+    operation('确认并继续','resume','approve');
+    operation('拒绝','resume','reject');
+  }
+  if (task.status==='failed' && !task.errors.some(e=>e.stage==='review_brief')) operation('重试任务','retry');
+}
+async function api(url, data, key) {
+  const options=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{};
+  if (key) options.headers['Idempotency-Key']=key;
+  const response=await fetch(url,options);
+  if (!response.ok) throw Error('请求失败（HTTP '+response.status+'），请检查服务状态。');
+  return response.json();
+}
+async function follow(id, version) {
+  if (generation!==version) return;
+  const task=await api('/research-tasks/'+id);
+  if (generation!==version) return;
+  show(task);
+  if (['running','pending'].includes(task.status)) setTimeout(()=>follow(id,version).catch(e=>fail(e,version)),2200);
+}
+function fail(error,version) {
+  if (version===generation) el('notice').textContent=error.message+' 可刷新页面重新查询当前任务。';
+}
+function operation(label, action, decision) {
+  const button=text('button',label,el('ops'));
+  button.onclick=async()=>{
+    const version=++generation, id=current.task_id;
+    el('ops').replaceChildren();
+    el('status').textContent='正在处理…';
+    try {
+      await api('/research-tasks/'+id+'/'+action,decision?{decision,interrupt_id:current.pending_interrupt.interrupt_id}:{});
+      await follow(id,version);
+    } catch(e) { fail(e,version); }
+  };
+}
+function selectSample(sample,button) {
+  generation++;
+  if (live && location.search) history.pushState(null,'','/');
+  el('notice').textContent='';
+  el('question').value=sample.question;
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('active',b===button));
+  show(sample);
+}
+samples.forEach(sample=>{
+  const button=text('button',sample.label,el('tabs'));
+  button.onclick=()=>selectSample(sample,button);
+});
+el('save').onclick=()=>{
+  const refs=current.sources.map((s,i)=>'['+(i+1)+'] '+s.title+' '+s.url).join('\n');
+  const url=URL.createObjectURL(new Blob([current.final_report+'\n\n## 参考来源\n'+refs],{type:'text/markdown'}));
+  const link=document.createElement('a');
+  link.href=url; link.download='research-report.md'; link.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+el('request').onsubmit=async event=>{
+  event.preventDefault();
+  if (!live || !el('question').value.trim()) return;
+  const version=++generation;
+  const payload={question:el('question').value.trim(),config:{configurable:{research_mode:el('mode').value,require_brief_approval:el('review').checked}}};
+  if (JSON.stringify(payload)!==lastPayload || !pendingKey) pendingKey=crypto.randomUUID();
+  lastPayload=JSON.stringify(payload);
+  el('notice').textContent='正在提交…'; el('submit').disabled=true;
+  try {
+    const result=await api('/research-tasks',payload,pendingKey);
+    pendingKey=null;
+    if (version!==generation) return;
+    el('notice').textContent='';
+    document.querySelectorAll('#tabs button').forEach(b=>b.classList.remove('active'));
+    history.replaceState(null,'','/?task='+result.task_id);
+    await follow(result.task_id,version);
+  } catch(e) { fail(e,version); }
+  finally { el('submit').disabled=false; }
+};
+window.onpopstate=()=>{ if (live && location.search && !location.hash && !current?.task_id) location.reload(); };
+const id=new URLSearchParams(location.search).get('task');
+if (!live) el('request').hidden=true;
+else el('connection').textContent='本地服务 · 实时研究';
+if (live && /^[a-f0-9-]{36}$/i.test(id||'')) follow(id,generation).catch(e=>fail(e,generation));
+else el('tabs').querySelector('button').click();
+</script></html>

@@ -64,6 +64,8 @@ async def async_main(args: argparse.Namespace) -> None:
         encoding="utf-8",
     )
     print_results(report)
+    if not report["all_passed"]:
+        raise SystemExit(1)
     print(f"\nSaved results to: {args.output}")
 
 

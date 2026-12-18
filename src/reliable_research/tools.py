@@ -8,12 +8,11 @@ from langchain_core.tools import (
 from reliable_research.state import Source
 
 import os
+from hashlib import sha256
 
 import httpx
 
-from dotenv import load_dotenv
 
-load_dotenv()
 
 @tool
 async def fake_search(
@@ -38,6 +37,11 @@ async def fake_search(
             provider="fake_search",
         )
     ]
+
+def tavily_source_id(url: str) -> str:
+    """Search ranks are local to one request and cannot identify a citation."""
+    return "tavily-" + sha256(url.encode("utf-8")).hexdigest()[:24]
+
 
 @tool
 async def tavily_search(
@@ -96,10 +100,7 @@ async def tavily_search(
 
     sources = [
         Source(
-            source_id=(
-                result.get("id")
-                or f"tavily-source-{index}"
-            ),
+            source_id=str(result.get("id") or tavily_source_id(result["url"])),
             title=result.get(
                 "title",
                 "Untitled source",
@@ -111,10 +112,7 @@ async def tavily_search(
             ),
             provider="tavily",
         )
-        for index, result in enumerate(
-            search_results,
-            start=1,
-        )
+        for result in search_results
     ]
 
     return sources

@@ -2,11 +2,12 @@
 """FastAPI application for reliable deep research."""
 
 import os
+from pathlib import Path
+from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 from typing import Annotated
 from typing import AsyncIterator
 
-from dotenv import load_dotenv
 from fastapi import (
     BackgroundTasks,
     FastAPI,
@@ -15,8 +16,13 @@ from fastapi import (
     Request,
     status,
 )
+from langsmith import trace
 from langgraph.checkpoint.postgres.aio import (
     AsyncPostgresSaver,
+)
+
+from api.observability import (
+    get_current_trace_headers,
 )
 
 from api.repository import (
@@ -42,7 +48,6 @@ from reliable_research.graph import (
 )
 
 
-load_dotenv()
 
 
 def get_database_uri() -> str:
@@ -73,9 +78,8 @@ async def lifespan(
     )
 
     await repository.open()
-    await repository.setup()
-
     try:
+        await repository.setup()
         async with (
             AsyncPostgresSaver.from_conn_string(
                 database_uri
@@ -119,6 +123,50 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def trace_http_request(
+    request: Request,
+    call_next,
+):
+    """Create one LangSmith root span for every HTTP request."""
+
+    path = request.url.path
+    method = request.method
+
+    async with trace(
+        name=f"{method} {path}",
+        run_type="chain",
+        inputs={
+            "method": method,
+            "path": path,
+        },
+        tags=[
+            "fastapi",
+            "research-api",
+        ],
+        metadata={
+            "http.method": method,
+            "http.path": path,
+        },
+    ) as http_run:
+        response = await call_next(request)
+
+        http_run.end(
+            outputs={
+                "status_code": (
+                    response.status_code
+                ),
+            },
+            metadata={
+                "http.status_code": (
+                    response.status_code
+                ),
+            },
+        )
+
+        return response
+
+
 def get_research_service(
     request: Request,
 ) -> ResearchTaskService:
@@ -127,21 +175,9 @@ def get_research_service(
     return request.app.state.research_service
 
 
-# @app.exception_handler(
-#     IdempotencyConflictError
-# )
-# async def handle_idempotency_conflict(
-#     request: Request,
-#     exc: IdempotencyConflictError,
-# ):
-#     """Convert idempotency conflicts to HTTP 409."""
-
-#     del request
-
-#     return HTTPException(
-#         status_code=status.HTTP_409_CONFLICT,
-#         detail=str(exc),
-#     )
+@app.get("/", include_in_schema=False)
+async def workspace():
+    return FileResponse(Path(__file__).with_name("workspace.html"))
 
 
 @app.get(
@@ -170,6 +206,7 @@ async def create_research_task(
         str,
         Header(
             alias="Idempotency-Key",
+            pattern=r"\S",
             min_length=1,
             max_length=255,
         ),
@@ -196,9 +233,16 @@ async def create_research_task(
         ) from exc
 
     if result.status == TaskStatus.PENDING:
+        parent_trace_headers = (
+            get_current_trace_headers()
+        )
+
         background_tasks.add_task(
             service.run_task,
             result.task_id,
+            parent_trace_headers=(
+                parent_trace_headers
+            ),
         )
 
     return result

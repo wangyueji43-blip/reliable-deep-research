@@ -117,6 +117,14 @@ VARIANTS: dict[str, EvaluationVariant] = {
             "disabled."
         ),
     ),
+    "adaptive": EvaluationVariant(
+        name="adaptive",
+        graph=research_graph,
+        config_overrides={"research_mode": "auto", "max_tool_retries": 2,
+                          "max_model_retries": 1, "max_compression_retries": 0,
+                          "max_report_retries": 0},
+        description="Select quick search or supervised research during planning.",
+    ),
     "reliable": EvaluationVariant(
         name="reliable",
         graph=research_graph,

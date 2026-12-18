@@ -630,9 +630,19 @@ async def researcher_tool_node(
         for source in existing_sources
     }
 
-    for tool_call in (
-        latest_message.tool_calls
-    ):
+    limit = ResearchConfig.from_runnable_config(config).max_tool_calls_per_round
+    for position, tool_call in enumerate(latest_message.tool_calls):
+        if position >= limit:
+            message = "Tool call skipped: per-round limit exceeded."
+            tool_messages.append(ToolMessage(
+                content=message, name=tool_call["name"],
+                tool_call_id=tool_call["id"], status="error",
+            ))
+            tool_errors.append(AgentError(
+                stage="researcher_tools", tool_name=tool_call["name"],
+                kind=ErrorKind.INVALID_INPUT, message=message, retryable=False,
+            ))
+            continue
         tool_name = (
             tool_call["name"]
         )
@@ -693,10 +703,7 @@ async def researcher_tool_node(
             tool_name=tool_name,
         )
 
-        if (
-            not tool_execution.succeeded
-            or tool_execution.value is None
-        ):
+        if not tool_execution.succeeded:
             final_error = tool_execution.errors[-1]
 
             tool_messages.append(
@@ -705,6 +712,7 @@ async def researcher_tool_node(
                         "Tool execution failed: "
                         f"{final_error.message}"
                     ),
+                    status="error",
                     name=tool_name,
                     tool_call_id=tool_call_id,
                 )
@@ -975,14 +983,16 @@ def route_after_researcher_tools(
     if latest_ai_message is None:
         return "compress"
 
-    called_tool_names = {
-        tool_call["name"]
-        for tool_call
-        in latest_ai_message.tool_calls
+    completion_ids = {
+        call["id"] for call in latest_ai_message.tool_calls
+        if call["name"] == research_complete.name
     }
-
-    if research_complete.name in (
-        called_tool_names
+    if any(
+        isinstance(message, ToolMessage)
+        and message.status == "success"
+        and message.name == research_complete.name
+        and message.tool_call_id in completion_ids
+        for message in state.get("messages", [])
     ):
         return "compress"
 

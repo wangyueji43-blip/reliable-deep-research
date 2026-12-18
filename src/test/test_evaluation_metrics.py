@@ -127,3 +127,12 @@ def test_trajectory_metrics_aggregate_events():
         metrics.token_usage.estimated_cost_usd
         == 0.01
     )
+
+
+def test_report_with_out_of_range_citation_fails_gate():
+    metrics = calculate_objective_metrics(
+        run_status=RunStatus.SUCCESS, final_report="Claim [1] and [2].",
+        sources=[{"url": "https://example.org"}], errors=[], duration_seconds=1,
+    )
+    assert metrics.invalid_citation_count == 1
+    assert not evaluate_hard_gates(metrics).passed
